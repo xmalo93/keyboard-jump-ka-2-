@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="ka">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ფრთიანი ბურთი — ქართული typing თამაში</title>
+  <style>
+    html,body{margin:0;height:100%;background:#060812;color:#eef2ff;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial}
+    .wrap{max-width:1020px;margin:0 auto;padding:16px}
+    .top{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between}
+    .card{background:rgba(14,18,40,.78);backdrop-filter: blur(8px);border:1px solid rgba(255,255,255,.10);border-radius:14px;padding:12px}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+    label{font-size:13px;opacity:.9}
+    select,button,input{background:#0b1022;color:#e8ecff;border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:10px}
+    button{cursor:pointer}
+    canvas{width:100%;height:auto;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:#000}
+    .hint{opacity:.86;font-size:13px;line-height:1.35}
+    .kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;background:#0b1022;padding:2px 6px;border-radius:8px;border:1px solid rgba(255,255,255,.14)}
+    .small{font-size:12px;opacity:.78}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div style="flex:1;min-width:260px">
+        <div style="font-size:20px;font-weight:800">ფრთიანი ბურთი — ქართული Typing თამაში</div>
+        <div class="hint" style="margin-top:6px">
+          სწორად აკრიფე სიტყვა → ბურთი ახტება ზემოთ ტოტზე (+50).<br/>
+          შეცდომა ან დროის ამოწურვა → -10 (თამაში გრძელდება).<br/>
+          გარემო იცვლება ყოველი <b>500</b> სწორად დაწერილი სიტყვის შემდეგ.
+        </div>
+      </div>
+
+      <div class="card" style="min-width:340px">
+        <div class="row">
+          <div style="flex:1;min-width:160px">
+            <label>Start</label><br />
+            <button id="startBtn">დაწყება</button>
+          </div>
+          <div style="flex:1;min-width:160px">
+            <label>პაუზა/თავიდან</label><br/>
+            <div class="hint"><span class="kbd">P</span> პაუზა · <span class="kbd">R</span> თავიდან</div>
+          </div>
+        </div>
+
+        <div style="margin-top:10px">
+          <label>სიჩქარე: <span id="speedLabel">საშუალო</span></label><br/>
+          <input id="speed" type="range" min="1" max="5" value="3" style="width:100%" />
+          <div class="small">1 = ნელა (მეტი დრო) · 5 = სწრაფი (ცოტა დრო)</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:12px">
+      <canvas id="c" width="960" height="540"></canvas>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  const startBtn = document.getElementById('startBtn');
+  const speedRange = document.getElementById('speed');
+  const speedLabel = document.getElementById('speedLabel');
+
+  // მარტივი ქართული სიტყვები (შეგიძლია დაამატო)
+  const WORDS = [
+    "მე","შენ","ის","ჩვენ","თქვენ","და","კი","არა","დღე","ღამე","მზე","წვიმა","ქარი","წყალი","ცეცხლი",
+    "სახლი","ბაღი","ეზო","გზა","ხე","ფოთოლი","ტოტი","ყვავილი","ფერი","წითელი","ყვითელი","მწვანე","ლურჯი",
+    "კატა","ძაღლი","თაგვი","ჩიტი","თევზი","ბურთი","წიგნი","ფანქარი","კლასი","სკოლა","მასწავლებელი","მოსწავლე",
+    "კოდი","ეკრანი","კლავიატურა","მაუსი","ბეჭდვა","სიჩქარე","სიზუსტე","დავალება","თამაში","ხალისი"
+  ];
+
+  const THEMES = [
+    { name: "ეზო",    kind: "yard"   },
+    { name: "ღრუბლები", kind: "clouds" },
+    { name: "კოსმოსი", kind: "space"  }
+  ];
+
+  // --- helpers
+  const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+  const lerp  = (a,b,t)=>a+(b-a)*t;
+  const rand  = (a,b)=>a+Math.random()*(b-a);
+  const pick  = (arr)=>arr[Math.floor(Math.random()*arr.length)];
+
+  function speedName(v){
+    return v==1?"ძალიან ნელი":v==2?"ნელი":v==3?"საშუალო":v==4?"სწრაფი":"ძალიან სწრაფი";
+  }
+  function timeLimitForSpeed(speed){
+    // speed 1 => ~7.5s, speed 5 => ~3.0s
+    return clamp(8.6 - speed*1.25, 2.6, 8.5);
+  }
+
+  // --- game state
+  let running=false, paused=false;
+  let tPrev=0;
+
+  let score=0;
+  let wordsCorrect=0;   // რამდენი სიტყვა სწორად დაიწერა
+  let level=1;          // დონე: ყოველი 50 სწორად დაწერილი სიტყვა +1
+  let themeIndex=0;     // 0 yard, 1 clouds, 2 space
+
+  // typing state
+  let targetWord="";
+  let typed="";
+  let timeLimit=5.0;
+  let timeLeft=5.0;
+
+  // camera + world
+  let cameraY = 0; // world->screen offset
+  const branchGap = 76;
+
+  // branches (world coordinates)
+  let branches=[];
+  function makeBranch(y, prevX){
+    const w = rand(240, 380);
+    const x = clamp(prevX + rand(-220,220), 90, 960-90-w);
+    return {
+      x, y, w,
+      hue: Math.floor(rand(0,360)),
+      thickness: 10 + Math.floor(rand(0,6)),
+      wobble: rand(0,Math.PI*2)
+    };
+  }
+
+  // ball
+  const ball = {
+    x: 240, y: 0, r: 18,
+    onIndex: 0,
+    jumping: false,
+    jumpT: 0,
+    jumpDur: 0.55,
+    from: {x:0,y:0},
+    to: {x:0,y:0},
+    arc: 90,
+    sparkle: 0
+  };
+
+  // visual particles
+  let confetti = [];
+  function burst(x,y){
+    for(let i=0;i<14;i++){
+      confetti.push({
+        x,y,
+        vx: rand(-240,240),
+        vy: rand(-340,-120),
+        life: rand(0.5,1.1),
+        hue: Math.floor(rand(0,360)),
+        s: rand(3,6)
+      });
+    }
+  }
+
+  // theme-specific moving elements
+  let clouds = [];
+  function resetClouds(){
+    clouds = Array.from({length: 10}, (_,i)=>({
+      x: rand(-200, 1100),
+      y: rand(-40, 360),
+      s: rand(0.7, 1.6),
+      vx: rand(12, 34),
+      hue: rand(190, 230)
+    }));
+  }
+
+  let stars = [];
+  function resetStars(){
+    stars = Array.from({length: 120}, ()=>({
+      x: rand(0, 960),
+      y: rand(0, 540),
+      a: rand(0.25, 0.95),
+      r: rand(0.6, 1.8),
+      tw: rand(0, Math.PI*2)
+    }));
+  }
+
+  // --- core logic
+  function setThemeByCorrectCount(){
+    // ყოველ 500 სწორად დაწერილ სიტყვაზე იცვლება გარემო
+    const idx = Math.floor(wordsCorrect / 500) % THEMES.length;
+    if(idx !== themeIndex){
+      themeIndex = idx;
+      // refresh theme elements for variety
+      resetClouds();
+      resetStars();
+    }
+  }
+
+  function pickNewWord(){
+    targetWord = pick(WORDS);
+    typed = "";
+    const sp = parseInt(speedRange.value,10);
+    timeLimit = timeLimitForSpeed(sp);
+    timeLeft = timeLimit;
+  }
+
+  function buildBranches(){
+    branches = [];
+    // start branch near bottom in world coordinates
+    const startY = 460;
+    let prevX = 220;
+    for(let i=0;i<70;i++){
+      const y = startY - i*branchGap;
+      const b = makeBranch(y, prevX);
+      prevX = b.x + b.w/2;
+      branches.push(b);
+    }
+  }
+
+  function placeBallOnBranch(index){
+    const b = branches[index];
+    ball.x = b.x + b.w*0.35;
+    ball.y = b.y - ball.r - 2;
+    ball.onIndex = index;
+    ball.jumping = false;
+    ball.jumpT = 0;
+    cameraY = ball.y - 320; // center-ish
+  }
+
+  function startJumpToNextBranch(){
+    const next = ball.onIndex + 1;
+    // ensure branches exist
+    if(next >= branches.length - 10){
+      // extend a few more
+      let prev = branches[branches.length-1];
+      let prevX = prev.x + prev.w/2;
+      for(let i=0;i<30;i++){
+        const y = prev.y - branchGap;
+        const b = makeBranch(y, prevX);
+        prevX = b.x + b.w/2;
+        branches.push(b);
+        prev = b;
+      }
+    }
+
+    const fromB = branches[ball.onIndex];
+    const toB = branches[next];
+
+    ball.from.x = ball.x;
+    ball.from.y = ball.y;
+
+    ball.to.x = toB.x + toB.w*0.55;
+    ball.to.y = toB.y - ball.r - 2;
+
+    const sp = parseInt(speedRange.value,10);
+    // ოდნავ უფრო სწრაფი ნახტომი მაღალ სიჩქარეზე
+    ball.jumpDur = clamp(0.68 - sp*0.06, 0.32, 0.70);
+    ball.arc = 90 + sp*10;
+
+    ball.jumping = true;
+    ball.jumpT = 0;
+    ball.onIndex = next;
+
+    ball.sparkle = 0.6;
+    burst(ball.from.x, ball.from.y);
+  }
+
+  function onCorrectWord(){
+    score += 50;
+    wordsCorrect += 1;
+    level = Math.floor(wordsCorrect / 50) + 1;
+    setThemeByCorrectCount();
+
+    startJumpToNextBranch();
+    pickNewWord();
+  }
+
+  function onMistake(){
+    score = Math.max(0, score - 10);
+    // პატარა ვიზუალური ეფექტი — “შოკი”
+    ball.sparkle = 0.9;
+    burst(ball.x, ball.y);
+    // ვტოვებთ typed-ს როგორც არის, მაგრამ უფრო სასიამოვნოა თავიდან:
+    typed = "";
+    // reset timer, რომ არ დაისაჯოს ორჯერ ზედიზედ
+    timeLeft = timeLimit;
+  }
+
+  // --- rendering (themes)
+  function drawYardBackground(t){
+    // green yard gradient
+    const g = ctx.createLinearGradient(0,0,0,540);
+    g.addColorStop(0, "#7ee7ff");
+    g.addColorStop(0.55, "#78f08b");
+    g.addColorStop(1, "#1e8a40");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,960,540);
+
+    // colorful circles like flowers
+    for(let i=0;i<26;i++){
+      const x = (i*97 + t*18) % 980 - 10;
+      const y = 410 + Math.sin(i*1.7 + t*0.9)*18;
+      const r = 8 + (i%5)*2;
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = `hsl(${(i*33 + t*30)%360} 90% 55%)`;
+      ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // sun
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "hsl(45 95% 60%)";
+    ctx.beginPath(); ctx.arc(820, 90, 60, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCloudsBackground(t){
+    const g = ctx.createLinearGradient(0,0,0,540);
+    g.addColorStop(0, "#a5ecff");
+    g.addColorStop(1, "#6fd3ff");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,960,540);
+
+    // rainbow haze
+    ctx.globalAlpha = 0.20;
+    ctx.fillStyle = `hsl(${(t*20)%360} 90% 65%)`;
+    ctx.beginPath(); ctx.ellipse(180,120,220,120,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = `hsl(${(120+t*16)%360} 90% 65%)`;
+    ctx.beginPath(); ctx.ellipse(720,160,240,130,0,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // moving clouds
+    for(const c of clouds){
+      c.x += c.vx * 0.016; // approximate frame step for smoothness even if dt fluctuates
+      if(c.x > 1220) c.x = -260;
+      const x=c.x, y=c.y, s=c.s;
+      ctx.globalAlpha = 0.90;
+      ctx.fillStyle = "rgba(255,255,255,0.88)";
+      ctx.beginPath();
+      ctx.ellipse(x, y, 60*s, 26*s, 0, 0, Math.PI*2);
+      ctx.ellipse(x+50*s, y-10*s, 52*s, 22*s, 0, 0, Math.PI*2);
+      ctx.ellipse(x+95*s, y, 64*s, 28*s, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawSpaceBackground(t){
+    const g = ctx.createLinearGradient(0,0,960,540);
+    g.addColorStop(0, "#050718");
+    g.addColorStop(1, "#15002a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,960,540);
+
+    // stars
+    for(const s of stars){
+      s.tw += 0.02;
+      const a = clamp(s.a + Math.sin(s.tw + t)*0.15, 0.1, 1);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = "white";
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // planet
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = `hsl(${(t*14)%360} 90% 60%)`;
+    ctx.beginPath(); ctx.arc(820, 420, 92, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = "white";
+    ctx.beginPath(); ctx.arc(790, 390, 40, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBranchesAndBall(t){
+    // camera follows ball upward
+    const targetCam = ball.y - 320;
+    cameraY = lerp(cameraY, targetCam, 0.08);
+
+    // draw branches relative to camera
+    for(const b of branches){
+      const sy = b.y - cameraY;
+      if(sy < -80 || sy > 620) continue;
+
+      const hue = (b.hue + t*40) % 360;
+      ctx.lineCap = "round";
+
+      // shadow
+      ctx.globalAlpha = 0.18;
+      ctx.strokeStyle = "black";
+      ctx.lineWidth = b.thickness + 6;
+      ctx.beginPath();
+      ctx.moveTo(b.x, sy+3);
+      ctx.lineTo(b.x + b.w, sy+3);
+      ctx.stroke();
+
+      // colorful branch
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = `hsl(${hue} 90% 55%)`;
+      ctx.lineWidth = b.thickness;
+      ctx.beginPath();
+      ctx.moveTo(b.x, sy);
+      ctx.lineTo(b.x + b.w, sy);
+      ctx.stroke();
+
+      // highlight stripe
+      ctx.globalAlpha = 0.35;
+      ctx.strokeStyle = "white";
+      ctx.lineWidth = Math.max(2, b.thickness*0.25);
+      ctx.beginPath();
+      ctx.moveTo(b.x+6, sy - b.thickness*0.15);
+      ctx.lineTo(b.x + b.w - 6, sy - b.thickness*0.15);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+    }
+
+    // ball position (jump animation)
+    let bx = ball.x;
+    let by = ball.y;
+
+    if(ball.jumping){
+      const u = clamp(ball.jumpT / ball.jumpDur, 0, 1);
+      // smoothstep
+      const ss = u*u*(3-2*u);
+      bx = lerp(ball.from.x, ball.to.x, ss);
+      by = lerp(ball.from.y, ball.to.y, ss) - Math.sin(Math.PI*ss)*ball.arc;
+    }
+
+    const sy = by - cameraY;
+
+    // ball glow
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = `hsl(${(t*120)%360} 95% 60%)`;
+    ctx.beginPath(); ctx.arc(bx, sy, ball.r*1.9, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // ball body
+    const hueBall = (t*180) % 360;
+    ctx.fillStyle = `hsl(${hueBall} 95% 58%)`;
+    ctx.beginPath(); ctx.arc(bx, sy, ball.r, 0, Math.PI*2); ctx.fill();
+
+    // shine
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "white";
+    ctx.beginPath(); ctx.arc(bx - 6, sy - 8, ball.r*0.45, 0, Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // tiny wings (cute)
+    ctx.globalAlpha = 0.7;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.beginPath();
+    ctx.ellipse(bx - ball.r - 6, sy, 14, 8, -0.2, 0, Math.PI*2);
+    ctx.ellipse(bx + ball.r + 6, sy, 14, 8,  0.2, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // sparkle
+    if(ball.sparkle > 0){
+      ball.sparkle = Math.max(0, ball.sparkle - 0.02);
+      ctx.globalAlpha = 0.35 * ball.sparkle;
+      ctx.strokeStyle = `hsl(${(hueBall+80)%360} 90% 70%)`;
+      ctx.lineWidth = 3;
+      for(let i=0;i<6;i++){
+        const a = (i/6)*Math.PI*2 + t;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(a)*ball.r*1.3, sy + Math.sin(a)*ball.r*1.3);
+        ctx.lineTo(bx + Math.cos(a)*ball.r*2.0, sy + Math.sin(a)*ball.r*2.0);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // commit jump coords into ball when finished
+    if(ball.jumping && ball.jumpT >= ball.jumpDur){
+      ball.jumping = false;
+      ball.x = ball.to.x;
+      ball.y = ball.to.y;
+      burst(ball.x, ball.y);
+    }
+  }
+
+  function drawUI(t){
+    // top info bar
+    const theme = THEMES[themeIndex];
+    const boxX = 14, boxY = 12, boxW = 932, boxH = 118;
+
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    ctx.font = "18px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillText(`ქულა: ${score}`, boxX+14, boxY+28);
+    ctx.fillText(`დონე: ${level}`, boxX+150, boxY+28);
+    ctx.fillText(`გარემო: ${theme.name}`, boxX+260, boxY+28);
+    ctx.fillText(`სწორი სიტყვები: ${wordsCorrect}`, boxX+420, boxY+28);
+
+    // timer bar
+    const barX = boxX+14, barY = boxY+40, barW = 360, barH = 10;
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(barX,barY,barW,barH);
+    const p = timeLimit ? (timeLeft/timeLimit) : 0;
+    const hue = 120*p; // green->red
+    ctx.fillStyle = `hsl(${hue} 90% 55%)`;
+    ctx.fillRect(barX,barY,barW*clamp(p,0,1),barH);
+    ctx.fillStyle = "rgba(255,255,255,0.8)";
+    ctx.font = "12px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillText(`დრო: ${timeLeft.toFixed(1)}s`, barX+barW+10, barY+10);
+
+    // typing panel
+    ctx.font = "26px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    ctx.fillText(`დასაწერი: ${targetWord}`, boxX+14, boxY+78);
+
+    ctx.fillStyle = "rgba(140,255,180,0.95)";
+    ctx.fillText(`შენ: ${typed}`, boxX+14, boxY+108);
+
+    // next environment change hint
+    const nextChangeAt = (Math.floor(wordsCorrect/500)+1)*500;
+    const left = nextChangeAt - wordsCorrect;
+    ctx.font = "13px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillStyle = "rgba(255,255,255,0.82)";
+    ctx.fillText(`შემდეგი გარემო: ${left} სწორი სიტყვა`, boxX+720, boxY+28);
+  }
+
+  function drawConfetti(dt){
+    // update + draw confetti in screen coords (relative to camera already applied at spawn for ball; so we convert)
+    for(let i=confetti.length-1;i>=0;i--){
+      const p = confetti[i];
+      p.life -= dt;
+      p.vy += 900*dt;
+      p.x += p.vx*dt;
+      p.y += p.vy*dt;
+
+      const sy = (p.y - cameraY);
+      ctx.globalAlpha = clamp(p.life,0,1);
+      ctx.fillStyle = `hsl(${p.hue} 95% 60%)`;
+      ctx.fillRect(p.x, sy, p.s, p.s);
+      if(p.life <= 0) confetti.splice(i,1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawStartOverlay(){
+    if(running) return;
+    ctx.globalAlpha = 0.65;
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0,0,960,540);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "rgba(255,255,255,0.96)";
+    ctx.font = "32px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillText("დასაწყებად დააჭირე „დაწყება“", 250, 270);
+    ctx.font = "15px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillText("ქართული კლავიატურა ჩართე (KA). შეცდომაზე -10, სწორად +50.", 250, 300);
+  }
+
+  function drawPauseOverlay(){
+    if(!paused) return;
+    ctx.globalAlpha = 0.6;
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0,0,960,540);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "rgba(255,255,255,0.96)";
+    ctx.font = "34px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+    ctx.fillText("პაუზა (P)", 400, 280);
+  }
+
+  // --- update loop
+  function update(dt){
+    if(!running || paused) return;
+
+    // countdown timer (time-out counts as mistake)
+    timeLeft -= dt;
+    if(timeLeft <= 0){
+      timeLeft = 0;
+      onMistake();
+    }
+
+    // jump animation progress
+    if(ball.jumping){
+      ball.jumpT += dt;
+    }
+  }
+
+  function render(t, dt){
+    const theme = THEMES[themeIndex];
+
+    if(theme.kind === "yard")   drawYardBackground(t);
+    if(theme.kind === "clouds") drawCloudsBackground(t);
+    if(theme.kind === "space")  drawSpaceBackground(t);
+
+    drawBranchesAndBall(t);
+    drawConfetti(dt);
+    drawUI(t);
+
+    drawPauseOverlay();
+    drawStartOverlay();
+  }
+
+  function loop(ts){
+    const t = ts/1000;
+    const dt = Math.min(0.033, (t - tPrev) || 0);
+    tPrev = t;
+
+    update(dt);
+    render(t, dt);
+    requestAnimationFrame(loop);
+  }
+
+  // --- input (character by character)
+  window.addEventListener('keydown', (e) => {
+    if(e.key === "p" || e.key === "P"){ if(running) paused = !paused; return; }
+    if(e.key === "r" || e.key === "R"){ hardReset(); running=true; paused=false; return; }
+
+    if(!running || paused) return;
+    if(ball.jumping) return; // არ ვაწერინოთ ნახტომის დროს, უფრო სუფთაა
+
+    // allow backspace
+    if(e.key === "Backspace"){
+      typed = typed.slice(0, -1);
+      return;
+    }
+
+    // ignore non-printables
+    if(e.key.length !== 1) return;
+
+    const nextChar = targetWord[typed.length];
+    if(e.key === nextChar){
+      typed += e.key;
+      if(typed === targetWord){
+        onCorrectWord();
+      }
+    } else {
+      onMistake();
+    }
+  });
+
+  function hardReset(){
+    score = 0;
+    wordsCorrect = 0;
+    level = 1;
+    themeIndex = 0;
+    confetti = [];
+    buildBranches();
+    placeBallOnBranch(0);
+    resetClouds();
+    resetStars();
+    pickNewWord();
+  }
+
+  // UI
+  speedRange.addEventListener('input', ()=>{
+    speedLabel.textContent = speedName(parseInt(speedRange.value,10));
+    // მიმდინარე სიტყვის დროც გადავამოწმოთ
+    const sp = parseInt(speedRange.value,10);
+    const newLimit = timeLimitForSpeed(sp);
+    // რომ არ "გადახტეს" უცებ 0-ზე, უბრალოდ ზედა ზღვარი შევუცვალოთ
+    const used = timeLimit - timeLeft;
+    timeLimit = newLimit;
+    timeLeft = clamp(timeLimit - used, 0, timeLimit);
+  });
+
+  startBtn.addEventListener('click', ()=>{
+    if(!running){
+      hardReset();
+      running = true;
+      paused = false;
+    }
+  });
+
+  // init
+  speedLabel.textContent = speedName(parseInt(speedRange.value,10));
+  hardReset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
